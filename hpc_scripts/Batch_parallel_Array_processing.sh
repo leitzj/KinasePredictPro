@@ -3,13 +3,14 @@
 # Created by: Jeremy Leitz
 # Created on 9/20/2025
 #Description: This script is to predict kinase targets using KIPP in parallel USING A SBATCH JOB ARRAY with python multiprocessing parallel
-#Usage: sbatch Batch_parallel_processing.sh <input dir contain chunk file> <output_directory/name> <job number (note: must be multiple of 5; default:30)
+#Usage: sbatch Batch_parallel_processing.sh <input dir contain chunk file> <output_directory/name> <use_local_copy> <smiles_col> <id_col>
 
 #SBATCH --job-name=Para_KIPP
 #SBATCH --error=KIPP_%A_%a.err
 #SBATCH --output=KIPP_%A_%a.out
 #SBATCH --cpus-per-task=30
 #SBATCH --ntasks=1
+#SBATCH --exclusive
 
 #Cleanup function to run on exit
 cleanup() {
@@ -21,7 +22,7 @@ cleanup() {
 	#Copy results from local to final destination if using local storage
 	if [ "$USE_LOCAL_COPY" == "yes" ] && [ -d "$LOCAL_OUTPUT_DIR" ]; then
 		#Added safety so we don't delete wrong folder
-                if [ -n "$LOCAL_OUTPUT_DIR" ] && [ "$LOCAL_OUTPUT_DIR" != "/" ] && [[ "$LOCAL_OUTPUT_DIR" == /tmp/* ]]; then
+		if [ -n "$LOCAL_OUTPUT_DIR" ] && [ "$LOCAL_OUTPUT_DIR" != "/" ] && [[ "$LOCAL_OUTPUT_DIR" == /tmp/* ]]; then
 			echo "Copying results from local storage to $Output_DIR..."
 			rsync -av --info=progress2 "$LOCAL_OUTPUT_DIR/" "$Output_DIR/"
 			rsync_status=$?
@@ -53,13 +54,13 @@ cleanup() {
 			if [ -d "$KIPP_LOCAL" ]; then
 
 				#Check if any other KIPP jobs are running on this node
-				RUNNING_JOBS=$(squeue -h -w $(hostname) -n KIPP_Opt -t RUNNING | wc -l)
+				RUNNING_JOBS=$(squeue -h -w $(hostname) -n Para_KIPP -t RUNNING | wc -l)
 
 				if [ "$RUNNING_JOBS" -le 1 ]; then
 					echo "No other KIPP jobs on $(hostname), cleaning up KIPP local copy..."
 					if [[ "$KIPP_LOCAL" == /tmp/KIPP_shared ]]; then
 						rm -r "$KIPP_LOCAL"
-						rm "$LOCK_FILE"
+						rm -f "$LOCK_FILE"
 						echo "KIPP local copy cleaned up"
 					else
 						echo "WARNING: Unexpected KIPP_LOCAL path: $KIPP_LOCAL - skipping cleanup, if this keeps happening, need to modify hard coded /tmp/KIPP_shared path"
@@ -85,10 +86,15 @@ trap cleanup EXIT INT TERM
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate kinasepred_JL
 
-# Arguement parsing
+# Argument parsing
 Input_DIR="$1"
-Output_DIR="$2" #Where results will end up
-USE_LOCAL_COPY="${3:-no}" #Default is no
+Output_DIR="$2"           # Where results will end up
+USE_LOCAL_COPY="${3:-no}" # Default is no
+SMILES_COL="${4:-SMILES}" # Default SMILES column name
+ID_COL="${5:-ID}"         # Default ID column name
+
+Input_DIR=$(realpath "$Input_DIR")
+Output_DIR=$(realpath "$Output_DIR")
 
 # Make sure output directory exists
 mkdir -p "$Output_DIR"
@@ -121,7 +127,8 @@ echo "Array Task ID: $SLURM_ARRAY_TASK_ID"
 echo "Chunk number: $chunk_num"
 echo "Input file: $Input"
 echo "Job parallelism: $job_num"
-#echo "KIPP directory used: $KIPP_DIR"
+echo "SMILES column: $SMILES_COL"
+echo "ID column: $ID_COL"
 echo "Final output: $Output_DIR"
 echo "================================"
 
@@ -156,7 +163,6 @@ if [ "$USE_LOCAL_COPY" = "yes" ]; then
 	LOCAL_OUTPUT_DIR="/tmp/KIPP_results_${SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID}"
 
 	#Safety validate path
-
 	if [[ "$LOCAL_OUTPUT_DIR" != /tmp/KIPP_results_* ]] || [ "$LOCAL_OUTPUT_DIR" = "/" ]; then
 		echo "ERROR: LOCAL_OUTPUT_DIR has unsafe value: $LOCAL_OUTPUT_DIR"
 		exit 1
@@ -172,13 +178,12 @@ if [ "$USE_LOCAL_COPY" = "yes" ]; then
 	echo "Then copied back to: $Output_DIR"
 	WORK_OUTPUT_DIR="$LOCAL_OUTPUT_DIR"
 else
-	#Write directly to final destination (not recommended for hight-throughput)
+	#Write directly to final destination (not recommended for high-throughput)
 	echo "Results will be written directly to: $Output_DIR"
 	WORK_OUTPUT_DIR="$Output_DIR"
 fi
 
 #==============================================================================
-
 
 #Run batch script from appropriate directory
 cd "$KIPP_DIR" || {
@@ -186,14 +191,27 @@ cd "$KIPP_DIR" || {
 	exit 1
 }
 
+export OMP_NUM_THREADS=5
+export MKL_NUM_THREADS=5
+export OPENBLAS_NUM_THREADS=5
+export NUMEXPR_NUM_THREADS=5
+export TF_NUM_INTRAOP_THREADS=5
+export TF_NUM_INTEROP_THREADS=1
+
 #Count molecules in chunk
-NUM_MOLECULES=$(wc -l < "$Input")
-echo "Processing $NUM_MOLECULES molecule with $job_num workers"
+NUM_MOLECULES=$(tail -n +2 "$Input" | wc -l)
+echo "Processing $NUM_MOLECULES molecules with $job_num workers"
 echo "Expected: Each worker loads models once, then processes ~$((NUM_MOLECULES/job_num)) molecules"
 echo ""
 
-echo "Started at :$(date)"
-python ~/Software/KIPP/KinasePredictPro/predict_JL.py "$Input" 1 "$WORK_OUTPUT_DIR" "$job_num"
+echo "Started at: $(date)"
+python ~/Software/KIPP/KinasePredictPro/predict_JL.py \
+	--input "$Input" \
+	--output "$WORK_OUTPUT_DIR" \
+	--workers "$job_num" \
+	--smiles-col "$SMILES_COL" \
+	--id-col "$ID_COL"
+
 exit_code=$?
 echo "Finished at: $(date)"
 

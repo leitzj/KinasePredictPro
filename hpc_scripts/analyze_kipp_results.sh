@@ -26,7 +26,7 @@ for json_file in "$Results_Dir"/*_KIPP_Results.json; do
 	#Remove quotes
 	uniprot=$(echo "$uniprot" | tr -d '"')
 	#Look up the gene name
-	gene_name=$(grep $uniprot ~/Software/KIPP/uniprot_kinase_mapping.tsv | awk '{ print $2 }');
+	gene_name=$(grep $uniprot ~/Software/KIPP/KinasePredictPro/hpc_scripts/uniprot_kinase_mapping.tsv | awk '{ print $2 }');
 	[ -z "$gene_name" ] && gene_name="Unknown"
 	
 	gene_with_id="${gene_name}(${uniprot})"
