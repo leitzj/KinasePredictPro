@@ -2,26 +2,12 @@
 """
 Parse BindingDB to calculate kinase selectivity
 
-Supports two modes:
-1. Specific kinase (e.g., CAMK2D)
-2. Kinase family (e.g., all CAMK family members)
-
 Usage:
-  # For specific kinase
   python parse_bindingdb_selectivity.py \
     --bindingdb BindingDB_All.tsv \
     --target-kinase CAMK2D \
     --target-uniprot Q13554 \
-    --output camk2d_empirical.csv \
-    --min-kinases 10
-
-  # For kinase family
-  python parse_bindingdb_selectivity.py \
-    --bindingdb BindingDB_All.tsv \
-    --target-family CAMK \
-    --family-mapping kinase_family.tsv \
-    --output camk_family_empirical.csv \
-    --min-kinases 10
+    --output camk2d_empirical.csv
 """
 
 import pandas as pd
@@ -30,14 +16,14 @@ import argparse
 from tqdm import tqdm
 
 def parse_bindingdb(bindingdb_file):
-    """Load BindingDB with relevant columns"""
+    """Load BindingDB with correct column names"""
     print(f"Loading BindingDB from {bindingdb_file}...")
     
     usecols = [
         'Ligand SMILES',
         'BindingDB MonomerID',
-        'UniProt (SwissProt) Primary ID of Target Chain',
-        'Target Name Assigned by Curator or DataSource',
+        'UniProt (SwissProt) Primary ID of Target Chain 1',
+        'Target Name',
         'IC50 (nM)',
         'Ki (nM)',
         'Kd (nM)',
@@ -45,11 +31,23 @@ def parse_bindingdb(bindingdb_file):
     ]
     
     df = pd.read_csv(bindingdb_file, sep='\t', usecols=usecols, low_memory=False)
+    
+    # Rename to simpler names
+    df = df.rename(columns={
+        'Ligand SMILES': 'smiles',
+        'BindingDB MonomerID': 'monomer_id',
+        'UniProt (SwissProt) Primary ID of Target Chain 1': 'uniprot',
+        'Target Name': 'target_name',
+        'IC50 (nM)': 'ic50',
+        'Ki (nM)': 'ki',
+        'Kd (nM)': 'kd',
+        'Target Source Organism According to Curator or DataSource': 'organism'
+    })
+    
     print(f"Loaded {len(df):,} measurements")
     
     # Human only
-    df = df[df['Target Source Organism According to Curator or DataSource'].str.contains(
-        'Homo sapiens', na=False, case=False)]
+    df = df[df['organism'].str.contains('Homo sapiens', na=False, case=False)]
     print(f"Human targets: {len(df):,} measurements")
     
     return df
@@ -58,7 +56,7 @@ def extract_affinity(df):
     """Extract best affinity value (IC50, Ki, or Kd) and convert to pAffinity"""
     def get_best_affinity(row):
         values = []
-        for col in ['IC50 (nM)', 'Ki (nM)', 'Kd (nM)']:
+        for col in ['ic50', 'ki', 'kd']:
             if pd.notna(row[col]):
                 try:
                     val_str = str(row[col]).replace('>', '').replace('<', '')
@@ -94,31 +92,27 @@ def calculate_selectivity_specific_kinase(df, target_uniprot, min_kinases):
     print(f"\nCalculating selectivity for kinase {target_uniprot}...")
     
     # Get compounds with target data
-    target_compounds = df[
-        df['UniProt (SwissProt) Primary ID of Target Chain'] == target_uniprot
-    ]['BindingDB MonomerID'].unique()
+    target_compounds = df[df['uniprot'] == target_uniprot]['monomer_id'].unique()
     
     print(f"Compounds with target data: {len(target_compounds):,}")
     
     results = []
     
     for monomer_id in tqdm(target_compounds, desc="Processing compounds"):
-        compound_data = df[df['BindingDB MonomerID'] == monomer_id].copy()
+        compound_data = df[df['monomer_id'] == monomer_id].copy()
         
         # Check minimum kinases tested
-        num_kinases = compound_data['UniProt (SwissProt) Primary ID of Target Chain'].nunique()
+        num_kinases = compound_data['uniprot'].nunique()
         if num_kinases < min_kinases:
             continue
         
         # Get SMILES
-        smiles = compound_data['Ligand SMILES'].iloc[0]
+        smiles = compound_data['smiles'].iloc[0]
         if pd.isna(smiles):
             continue
         
         # Target affinity
-        target_data = compound_data[
-            compound_data['UniProt (SwissProt) Primary ID of Target Chain'] == target_uniprot
-        ]
+        target_data = compound_data[compound_data['uniprot'] == target_uniprot]
         
         if target_data.empty:
             continue
@@ -127,9 +121,7 @@ def calculate_selectivity_specific_kinase(df, target_uniprot, min_kinases):
         target_affinity_nM = target_data['affinity_nM'].min()
         
         # Offtarget data
-        offtarget_data = compound_data[
-            compound_data['UniProt (SwissProt) Primary ID of Target Chain'] != target_uniprot
-        ]
+        offtarget_data = compound_data[compound_data['uniprot'] != target_uniprot]
         
         if len(offtarget_data) == 0:
             continue
@@ -165,25 +157,25 @@ def calculate_selectivity_family(df, target_family, family_mapping, min_kinases)
     print(f"\nCalculating selectivity for family {target_family}...")
     
     # Add family annotation
-    df['family'] = df['UniProt (SwissProt) Primary ID of Target Chain'].map(family_mapping)
+    df['family'] = df['uniprot'].map(family_mapping)
     
     # Get compounds with any target family member
-    target_compounds = df[df['family'] == target_family]['BindingDB MonomerID'].unique()
+    target_compounds = df[df['family'] == target_family]['monomer_id'].unique()
     
     print(f"Compounds with {target_family} family data: {len(target_compounds):,}")
     
     results = []
     
     for monomer_id in tqdm(target_compounds, desc="Processing compounds"):
-        compound_data = df[df['BindingDB MonomerID'] == monomer_id].copy()
+        compound_data = df[df['monomer_id'] == monomer_id].copy()
         
         # Check minimum kinases tested
-        num_kinases = compound_data['UniProt (SwissProt) Primary ID of Target Chain'].nunique()
+        num_kinases = compound_data['uniprot'].nunique()
         if num_kinases < min_kinases:
             continue
         
         # Get SMILES
-        smiles = compound_data['Ligand SMILES'].iloc[0]
+        smiles = compound_data['smiles'].iloc[0]
         if pd.isna(smiles):
             continue
         
